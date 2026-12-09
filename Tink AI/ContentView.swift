@@ -2,620 +2,470 @@ import SwiftUI
 import SwiftUIMath
 import UniformTypeIdentifiers
 import Vision
-import ImageIO
+import PDFKit
 
-struct TextPart: Identifiable {
-    let id = UUID()
-    let content: String
-    let isMath: Bool
-}
-
-struct ChatMessage: Identifiable {
+private struct ChatMessage: Identifiable {
     let id = UUID()
     let content: String
     let isUser: Bool
 }
 
-struct ChatSession: Identifiable {
+private struct ChatSession: Identifiable {
     let id = UUID()
-    var title: String
-    var messages: [ChatMessage]
-    var uploadedFileName: String = ""
-    var uploadedFileContent: String = ""
+    var title = "New chat"
+    var messages: [ChatMessage] = []
+    var attachment: Attachment?
+    var isUploading = false
+    var uploadError: String?
 }
 
-enum UploadStatus: Equatable {
-    case idle
-    case processing(message: String)
-    case success(fileName: String)
-    case failure(message: String)
+private struct Attachment: Sendable {
+    let name: String
+    let text: String
 }
 
-// ────────────────────────────────────────────────
-// MARK: - Splash / Loading Screen
-// ────────────────────────────────────────────────
-
-struct SplashLoadingView: View {
-    let progress: Double
-    let statusMessage: String
-    
-    var body: some View {
-        VStack(spacing: 40) {
-            Spacer()
-            
-            // Replace "AppLogo" with your actual logo asset name in Assets.xcassets
-            Image("LoadingLogo")
-                .resizable()
-                .scaledToFit()
-                .frame(width: 50, height: 50)
-            
-            VStack(spacing: 16) {
-                ProgressView(value: progress, total: 1.0)
-                    .progressViewStyle(.linear)
-                    .frame(width: 280, height: 10)
-                    .tint(.blue)
-                    .clipShape(RoundedRectangle(cornerRadius: 5))
-                
-                Text(statusMessage)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-            }
-            
-            Spacer()
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(.darkGray).opacity(0.12))
-    }
-}
-
-// ────────────────────────────────────────────────
-// MARK: - Main Content View
-// ────────────────────────────────────────────────
+private let ink = Color(red: 0.09, green: 0.13, blue: 0.21)
+private let accent = Color(red: 0.24, green: 0.37, blue: 0.88)
+private let mint = Color(red: 0.67, green: 0.94, blue: 0.82)
 
 struct ContentView: View {
     @State private var engine = LLMEngine()
-    @State private var userQuery = ""
-    @State private var messages: [ChatMessage] = []
-    @State private var chatSessions: [ChatSession] = []
-    @State private var currentSessionId: UUID?
-    @State private var isFileImporterPresented = false
-    @State private var uploadStatus: UploadStatus = .idle
-    @State private var showMainInterface = false
-    
-    private var isProcessingUpload: Bool {
-        if case .processing = uploadStatus {
-            return true
-        }
-        return false
+    @State private var query = ""
+    @State private var sessions = [ChatSession()]
+    @State private var selection: UUID?
+    @State private var respondingTo: UUID?
+    @State private var responseTask: Task<Void, Never>?
+    @State private var isStopping = false
+    @State private var importingFor: UUID?
+    @State private var showImporter = false
+    @State private var loadingModel = true
+    @FocusState private var composerFocused: Bool
+
+    private var session: ChatSession? {
+        sessions.first { $0.id == selection }
     }
-    
+
     private var canSend: Bool {
-        !userQuery.isEmpty && !engine.isGenerating && !isProcessingUpload
+        engine.isModelAvailable && respondingTo == nil && session?.isUploading == false
+            && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
-    
-    var currentSession: ChatSession? {
-        chatSessions.first { $0.id == currentSessionId }
-    }
-    
+
     var body: some View {
-        ZStack {
-            // Main interface – shown after loading
-            if showMainInterface {
-                NavigationSplitView {
-                    sidebarView
-                } detail: {
-                    mainChatView
-                }
-                .transition(.opacity.animation(.easeInOut(duration: 0.6)))
-            }
-            
-            // Splash screen – shown during model loading
-            if !showMainInterface {
-                SplashLoadingView(
-                    progress: engine.loadProgress,
-                    statusMessage: engine.statusMessage
-                )
-                .transition(.opacity)
-            }
-        }
-        .task {
-            await engine.loadModel()
-            
-            // Brief pause so user sees "Ready!" state
-            try? await Task.sleep(for: .seconds(0.9))
-            
-            withAnimation {
-                showMainInterface = true
-            }
-        }
-        .onAppear {
-            if chatSessions.isEmpty {
-                createNewSession()
-            } else if currentSessionId == nil {
-                currentSessionId = chatSessions.first?.id
-            }
-        }
-    }
-    
-    // ────────────────────────────────────────────────
-    // MARK: - Sidebar
-    // ────────────────────────────────────────────────
-    
-    private var sidebarView: some View {
-        VStack(spacing: 0) {
-            Button(action: createNewSession) {
-                HStack(spacing: 8) {
-                    Image(systemName: "plus.circle.fill")
-                    Text("New Chat")
-                    Spacer()
-                }
-                .font(.system(.body, design: .rounded))
-                .foregroundStyle(.white)
-                .padding()
-                .background(Color.blue)
-                .cornerRadius(12)
-            }
-            .padding()
-            .buttonStyle(.plain)
-            
-            Divider()
-            
-            ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(chatSessions) { session in
-                        chatSessionButton(session)
-                    }
-                }
-                .padding()
-            }
-            
-            Spacer()
-        }
-        .frame(minWidth: 250)
-        .background(Color.gray.opacity(0.05))
-    }
-    
-    private func chatSessionButton(_ session: ChatSession) -> some View {
-        Button(action: {
-            currentSessionId = session.id
-            updateMessagesForSession()
-        }) {
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(session.title)
-                        .font(.body)
-                        .lineLimit(1)
-                    if !session.uploadedFileName.isEmpty {
-                        HStack(spacing: 4) {
-                            Image(systemName: "doc.fill")
-                                .font(.caption2)
-                            Text(session.uploadedFileName)
-                                .font(.caption2)
-                        }
-                        .foregroundStyle(.green)
-                    }
-                }
-                Spacer()
-            }
-            .padding()
-            .background(currentSessionId == session.id ? Color.blue.opacity(0.2) : Color.clear)
-            .cornerRadius(8)
-            .foregroundStyle(.primary)
-        }
-        .buttonStyle(.plain)
-        .contextMenu {
-            Button("Delete", role: .destructive) {
-                deleteSession(session.id)
-            }
-        }
-    }
-    
-    private func createNewSession() {
-        let newSession = ChatSession(title: "Chat \(chatSessions.count + 1)", messages: [], uploadedFileName: "", uploadedFileContent: "")
-        chatSessions.append(newSession)
-        currentSessionId = newSession.id
-        updateMessagesForSession()
-    }
-    
-    private func updateMessagesForSession() {
-        if let session = currentSession {
-            messages = session.messages
-            if !session.uploadedFileContent.isEmpty {
-                engine.setUploadedFile(name: session.uploadedFileName, content: session.uploadedFileContent)
-            } else {
-                engine.clearUploadedFile()
-            }
-        }
-    }
-    
-    private func deleteSession(_ id: UUID) {
-        chatSessions.removeAll { $0.id == id }
-        if currentSessionId == id {
-            if !chatSessions.isEmpty {
-                currentSessionId = chatSessions.first?.id
-            } else {
-                createNewSession()
-            }
-        }
-        updateMessagesForSession()
-    }
-    
-    // ────────────────────────────────────────────────
-    // MARK: - File Handling
-    // ────────────────────────────────────────────────
-    
-    private func handleFileSelection(result: Result<URL, Error>) {
-        switch result {
-        case .success(let url):
-            let isAccessing = url.startAccessingSecurityScopedResource()
-            defer { if isAccessing { url.stopAccessingSecurityScopedResource() } }
-            
-            do {
-                let data = try Data(contentsOf: url)
-                let fileName = url.lastPathComponent
-                let fileType = UTType(filenameExtension: url.pathExtension)
-                
-                if fileType?.conforms(to: .image) == true {
-                    uploadStatus = .processing(message: "Extracting text from image...")
-                    Task {
-                        let extracted = await extractTextFromImageData(data)
-                        await MainActor.run {
-                            if extracted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                uploadStatus = .failure(message: "No readable text found in image.")
-                                return
-                            }
-                            updateCurrentSessionFile(fileName: fileName, content: extracted)
-                            uploadStatus = .success(fileName: fileName)
-                        }
-                    }
-                    return
-                }
-                
-                if let text = String(data: data, encoding: .utf8) {
-                    updateCurrentSessionFile(fileName: fileName, content: text)
-                    uploadStatus = .success(fileName: fileName)
-                } else {
-                    uploadStatus = .failure(message: "Unsupported file format.")
-                }
-            } catch {
-                uploadStatus = .failure(message: "Failed to read file.")
-                print("File read error: \(error)")
-            }
-            
-        case .failure(let error):
-            uploadStatus = .failure(message: "File selection failed.")
-            print("File picker error: \(error)")
-        }
-    }
-    
-    private func updateCurrentSessionFile(fileName: String, content: String) {
-        if let index = chatSessions.firstIndex(where: { $0.id == currentSessionId }) {
-            chatSessions[index].uploadedFileName = fileName
-            chatSessions[index].uploadedFileContent = content
-            engine.setUploadedFile(name: fileName, content: content)
-        }
-    }
-    
-    private func clearSessionFile() {
-        if let index = chatSessions.firstIndex(where: { $0.id == currentSessionId }) {
-            chatSessions[index].uploadedFileName = ""
-            chatSessions[index].uploadedFileContent = ""
-        }
-        engine.clearUploadedFile()
-        uploadStatus = .idle
-    }
-    
-    private func extractTextFromImageData(_ data: Data) async -> String {
-        await Task.detached(priority: .userInitiated) {
-            guard let cgImage = await cgImageFromData(data) else { return "" }
-            
-            let request = VNRecognizeTextRequest()
-            request.recognitionLevel = .accurate
-            request.usesLanguageCorrection = true
-            
-            let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-            do {
-                try handler.perform([request])
-            } catch {
-                return ""
-            }
-            
-            let observations = request.results ?? []
-            return observations
-                .compactMap { $0.topCandidates(1).first?.string }
-                .joined(separator: "\n")
-        }.value
-    }
-    
-    private func cgImageFromData(_ data: Data) -> CGImage? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        return CGImageSourceCreateImageAtIndex(source, 0, nil)
-    }
-    
-    // ────────────────────────────────────────────────
-    // MARK: - Main Chat Interface
-    // ────────────────────────────────────────────────
-    
-    private var mainChatView: some View {
-        ZStack(alignment: .bottom) {
-            Color.gray.opacity(0.05).ignoresSafeArea()
-            
+        NavigationSplitView {
+            sidebar
+                .navigationSplitViewColumnWidth(min: 210, ideal: 238)
+        } detail: {
             VStack(spacing: 0) {
-                
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        VStack(spacing: 20) {
-                            ForEach(messages) { message in
-                                MessageBubble(message: message)
+                header
+                Divider()
+                conversation
+                composer
+            }
+            .background(Color(nsColor: .controlBackgroundColor))
+        }
+        .navigationSplitViewStyle(.balanced)
+        .frame(minWidth: 740, minHeight: 540)
+        .tint(accent)
+        .onAppear { if selection == nil { selection = sessions.first?.id } }
+        .task { await loadModel() }
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.plainText, .pdf, .image],
+                      onCompletion: importFile)
+    }
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            HStack(spacing: 11) {
+                Image("LoadingLogo")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 34, height: 34)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Tink").font(.system(size: 23, weight: .bold, design: .rounded))
+                    Text("Math & physics tutor").font(.caption).foregroundStyle(.white.opacity(0.72))
+                }
+            }
+
+            Button(action: newChat) {
+                Label("New chat", systemImage: "plus")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(11)
+                    .foregroundStyle(ink)
+                    .background(mint, in: RoundedRectangle(cornerRadius: 10))
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut("n", modifiers: .command)
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Chats")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.68))
+                    .padding(.leading, 8)
+                ScrollView {
+                    VStack(spacing: 4) {
+                        ForEach(sessions.reversed()) { chat in
+                            Button {
+                                selection = chat.id
+                            } label: {
+                                HStack(spacing: 9) {
+                                    Image(systemName: "bubble.left")
+                                        .foregroundStyle(chat.id == selection ? mint : .white.opacity(0.65))
+                                    Text(chat.title).lineLimit(1)
+                                    Spacer(minLength: 0)
+                                    if chat.attachment != nil {
+                                        Image(systemName: "paperclip").font(.caption)
+                                    }
+                                }
+                                .padding(9)
+                                .background(.white.opacity(chat.id == selection ? 0.15 : 0),
+                                            in: RoundedRectangle(cornerRadius: 8))
+                                .contentShape(Rectangle())
                             }
-                            
-                            if !engine.outputText.isEmpty || engine.isGenerating {
-                                MessageBubble(message: ChatMessage(content: engine.outputText, isUser: false))
-                                    .id("streaming")
+                            .buttonStyle(.plain)
+                            .contextMenu {
+                                Button("Delete chat", role: .destructive) { deleteChat(chat.id) }
                             }
                         }
-                        .padding(.top, 20)
-                        .padding(.bottom, 100)
                     }
-                    .onChange(of: engine.outputText) { _, _ in
-                        withAnimation {
-                            proxy.scrollTo("streaming", anchor: .bottom)
-                        }
-                    }
-                }
-            }
-            
-            inputArea
-        }
-    }
-    
-    private var inputArea: some View {
-        VStack(spacing: 0) {
-            uploadStatusView
-            
-            if let session = currentSession, !session.uploadedFileName.isEmpty {
-                HStack(spacing: 12) {
-                    Image(systemName: "doc.fill")
-                        .foregroundStyle(.green)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("File:").font(.caption.bold())
-                        Text(session.uploadedFileName).font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button(action: clearSessionFile) {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.red)
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(Color.gray.opacity(0.1))
-                .cornerRadius(8)
-                .padding(.horizontal)
-                .padding(.top, 8)
-                
-                if !session.uploadedFileContent.isEmpty {
-                    Text("Extracted text: \(session.uploadedFileContent.prefix(160))…")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal)
-                        .padding(.bottom, 8)
-                }
-            }
-            
-            Divider()
-            
-            HStack(alignment: .bottom, spacing: 12) {
-                Menu {
-                    Button(action: { isFileImporterPresented = true }) {
-                        Label("Upload File", systemImage: "doc")
-                    }
-                } label: {
-                    Image(systemName: "paperclip")
-                        .foregroundStyle(.blue)
-                        .frame(width: 32, height: 32)
-                }
-                .buttonStyle(.plain)
-                
-                TextField("Ask a question...", text: $userQuery, axis: .vertical)
-                    .padding(12)
-                    .background(Color.gray.opacity(0.1))
-                    .cornerRadius(12)
-                    .lineLimit(1...5)
-                    .textFieldStyle(.plain)
-                
-                Button(action: sendMessage) {
-                    ZStack {
-                        Circle()
-                            .fill(canSend ? Color.blue : Color.gray.opacity(0.3))
-                            .frame(width: 32, height: 32)
-                        
-                        if engine.isGenerating {
-                            ProgressView().controlSize(.mini)
-                        } else {
-                            Image(systemName: "arrow.up")
-                                .font(.system(size: 16, weight: .bold))
-                                .foregroundStyle(.white)
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
-                .disabled(!canSend)
-                .padding(.bottom, 4)
-            }
-            .padding()
-            .background(.ultraThinMaterial)
-        }
-        .fileImporter(
-            isPresented: $isFileImporterPresented,
-            allowedContentTypes: [.plainText, .pdf, .image, .png, .jpeg],
-            onCompletion: handleFileSelection
-        )
-    }
-    
-    private var uploadStatusView: some View {
-        Group {
-            switch uploadStatus {
-            case .idle: EmptyView()
-            case .processing(let message):
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text(message).font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                }
-                .padding(.horizontal, 12).padding(.vertical, 6)
-                .background(Color.orange.opacity(0.08))
-                .cornerRadius(8)
-                .padding(.horizontal).padding(.top, 8)
-                
-            case .success(let fileName):
-                HStack(spacing: 8) {
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                    Text("Uploaded \(fileName)").font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                }
-                .padding(.horizontal, 12).padding(.vertical, 6)
-                .background(Color.green.opacity(0.08))
-                .cornerRadius(8)
-                .padding(.horizontal).padding(.top, 8)
-                
-            case .failure(let message):
-                HStack(spacing: 8) {
-                    Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
-                    Text(message).font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                }
-                .padding(.horizontal, 12).padding(.vertical, 6)
-                .background(Color.red.opacity(0.08))
-                .cornerRadius(8)
-                .padding(.horizontal).padding(.top, 8)
-            }
-        }
-    }
-    
-    private func sendMessage() {
-        let query = userQuery
-        userQuery = ""
-        
-        let userMessage = ChatMessage(content: query, isUser: true)
-        messages.append(userMessage)
-        updateCurrentSession()
-        
-        if let session = currentSession {
-            if !session.uploadedFileContent.isEmpty {
-                engine.setUploadedFile(name: session.uploadedFileName, content: session.uploadedFileContent)
-            } else {
-                engine.clearUploadedFile()
-            }
-        }
-        
-        Task {
-            await engine.ask(query)
-            
-            let aiMessage = ChatMessage(content: engine.outputText, isUser: false)
-            messages.append(aiMessage)
-            updateCurrentSession()
-            
-            engine.outputText = ""
-        }
-    }
-    
-    private func updateCurrentSession() {
-        if let index = chatSessions.firstIndex(where: { $0.id == currentSessionId }) {
-            chatSessions[index].messages = messages
-            
-            // Auto-update title from first user message if still default
-            if chatSessions[index].title.hasPrefix("Chat") && messages.count <= 2 {
-                if let firstUser = messages.first(where: { $0.isUser }) {
-                    let preview = String(firstUser.content.prefix(30))
-                    chatSessions[index].title = preview.isEmpty ? "Chat \(index + 1)" : preview
-                }
-            }
-        }
-    }
-}
-
-// ────────────────────────────────────────────────
-// MARK: - Message Rendering
-// ────────────────────────────────────────────────
-
-struct MessageBubble: View {
-    let message: ChatMessage
-    
-    var body: some View {
-        HStack(alignment: .top) {
-            if message.isUser { Spacer() }
-            
-            VStack(alignment: message.isUser ? .trailing : .leading, spacing: 4) {
-                if message.isUser {
-                    Text(message.content)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                        .background(Color.blue)
-                        .foregroundStyle(.white)
-                        .clipShape(RoundedRectangle(cornerRadius: 16))
-                } else {
-                    AIContentView(text: message.content)
-                }
-            }
-            
-            if !message.isUser { Spacer() }
-        }
-        .padding(.horizontal, 16)
-    }
-}
-
-struct AIContentView: View {
-    let text: String
-    
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            let parts = parseContent(text)
-            ForEach(parts) { part in
-                if part.isMath {
-                    Math(part.content)
-                        .font(.system(size: 20))
-                        .padding()
-                        .frame(maxWidth: .infinity)
-                        .background(RoundedRectangle(cornerRadius: 12).fill(Color.blue.opacity(0.08)))
-                } else {
-                    Text(part.content)
-                        .font(.body)
-                        .textSelection(.enabled)
                 }
             }
         }
         .padding(16)
-        .background(Color.gray.opacity(0.1))
-        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .foregroundStyle(.white)
+        .background(ink)
     }
-    
-    private func parseContent(_ text: String) -> [TextPart] {
-        var result: [TextPart] = []
-        let pattern = #"(\$\$.*?\$\$|\$.*?\$)"#
-        let regex = try? NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators])
-        let nsString = text as NSString
-        let matches = regex?.matches(in: text, options: [], range: NSRange(location: 0, length: nsString.length)) ?? []
-        
-        var lastEnd = 0
-        for match in matches {
-            let textRange = NSRange(location: lastEnd, length: match.range.location - lastEnd)
-            if textRange.length > 0 {
-                result.append(TextPart(content: nsString.substring(with: textRange), isMath: false))
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            Text(session?.title ?? "New chat")
+                .font(.headline)
+                .lineLimit(1)
+            Spacer()
+            if loadingModel {
+                ProgressView().controlSize(.small)
+                Text(engine.statusMessage).foregroundStyle(.secondary)
+            } else if engine.isModelAvailable {
+                Label("On-device model", systemImage: "checkmark.circle")
+                    .foregroundStyle(.secondary)
+            } else {
+                Button("Retry model load") {
+                    loadingModel = true
+                    Task { await loadModel() }
+                }
             }
-            
-            var mathStr = nsString.substring(with: match.range)
-            mathStr = mathStr.hasPrefix("$$") ? String(mathStr.dropFirst(2).dropLast(2)) : String(mathStr.dropFirst().dropLast())
-            
-            result.append(TextPart(content: mathStr, isMath: true))
-            lastEnd = match.range.location + match.range.length
         }
-        
-        if lastEnd < nsString.length {
-            result.append(TextPart(content: nsString.substring(from: lastEnd), isMath: false))
-        }
-        return result
+        .font(.caption)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 13)
     }
+
+    private var conversation: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 24) {
+                    if let session, session.messages.isEmpty {
+                        welcome
+                    }
+                    if let session {
+                        ForEach(session.messages) { message in
+                            messageView(message.content, isUser: message.isUser)
+                        }
+                    }
+                    if respondingTo == selection, respondingTo != nil {
+                        if engine.outputText.isEmpty {
+                            HStack(spacing: 9) {
+                                ProgressView().controlSize(.small)
+                                Text("Working through the problem…").foregroundStyle(.secondary)
+                            }
+                            .accessibilityElement(children: .combine)
+                        } else {
+                            messageView(engine.outputText, isUser: false)
+                        }
+                    }
+                    Color.clear.frame(height: 1).id("latest")
+                }
+                .frame(maxWidth: 770)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 24)
+                .frame(maxWidth: .infinity)
+            }
+            .onChange(of: engine.outputText) { _, _ in
+                if respondingTo == selection { proxy.scrollTo("latest", anchor: .bottom) }
+            }
+            .onChange(of: session?.messages.count) { _, _ in
+                proxy.scrollTo("latest", anchor: .bottom)
+            }
+            .onChange(of: selection) { _, _ in
+                if session?.messages.isEmpty == false { proxy.scrollTo("latest", anchor: .bottom) }
+            }
+        }
+    }
+
+    private var welcome: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 28) {
+                    welcomeText
+                    Spacer(minLength: 8)
+                    Math(#"\int_0^1 x^2\,dx = \frac{1}{3}"#)
+                        .mathFont(.init(name: .latinModern, size: 29))
+                        .foregroundStyle(mint)
+                        .fixedSize()
+                        .accessibilityHidden(true)
+                }
+                welcomeText
+            }
+            .padding(25)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                RoundedRectangle(cornerRadius: 20)
+                    .fill(LinearGradient(colors: [ink, Color(red: 0.19, green: 0.26, blue: 0.51)],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+            }
+
+            Text("Try a problem").font(.subheadline.weight(.semibold))
+            HStack(spacing: 10) {
+                example("Differentiation", icon: "function", prompt: "Differentiate x² sin(x) using the product rule.")
+                example("Integration", icon: "chart.xyaxis.line", prompt: "Find the area under y = x² from x = 0 to x = 1.")
+                example("Physics", icon: "atom", prompt: "How far does a ball travel when thrown at 20 m/s at a 30° angle on level ground?")
+            }
+        }
+    }
+
+    private var welcomeText: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text("What are you working on?")
+                .font(.system(size: 32, weight: .bold, design: .rounded))
+                .foregroundStyle(.white)
+            Text("Ask a math or physics question, or attach a worksheet.")
+                .foregroundStyle(.white.opacity(0.8))
+        }
+    }
+
+    private func example(_ title: String, icon: String, prompt: String) -> some View {
+        Button {
+            query = prompt
+            composerFocused = true
+        } label: {
+            HStack(spacing: 7) {
+                Image(systemName: icon).foregroundStyle(.primary)
+                Text(title).fontWeight(.medium)
+            }
+            .padding(11)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 10))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func messageView(_ text: String, isUser: Bool) -> some View {
+        VStack(alignment: isUser ? .trailing : .leading, spacing: 8) {
+            Label(isUser ? "You" : "Tink", systemImage: isUser ? "person.crop.circle" : "function")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            MathMessageView(text: text)
+                .padding(14)
+                .background(.primary.opacity(isUser ? 0.09 : 0.045), in: RoundedRectangle(cornerRadius: 14))
+        }
+        .frame(maxWidth: .infinity, alignment: isUser ? .trailing : .leading)
+    }
+
+    private var composer: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !loadingModel && !engine.isModelAvailable {
+                Label(engine.statusMessage, systemImage: "exclamationmark.circle")
+                    .font(.caption).foregroundStyle(.red)
+            }
+            if let session {
+                if session.isUploading {
+                    ProgressView("Reading attachment…").controlSize(.small)
+                }
+                if let error = session.uploadError {
+                    Label(error, systemImage: "exclamationmark.circle")
+                        .font(.caption).foregroundStyle(.red)
+                }
+                if let file = session.attachment {
+                    HStack(spacing: 7) {
+                        Label(file.name, systemImage: "doc.text")
+                            .lineLimit(1)
+                        Button {
+                            updateChat(session.id) {
+                                $0.attachment = nil
+                                $0.uploadError = nil
+                            }
+                        } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Remove attachment")
+                        .disabled(session.isUploading)
+                    }
+                    .font(.caption)
+                    .padding(8)
+                    .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
+                }
+            }
+
+            HStack(alignment: .center, spacing: 12) {
+                Button {
+                    importingFor = selection
+                    showImporter = true
+                } label: {
+                    Image(systemName: "paperclip").font(.system(size: 17))
+                        .frame(width: 34, height: 34)
+                }
+                .buttonStyle(.plain)
+                .help("Attach a text file, PDF, or image")
+                .accessibilityLabel("Attach file")
+                .disabled(session == nil || session?.isUploading == true)
+
+                TextField("Ask a question…", text: $query, axis: .vertical)
+                    .lineLimit(1...5)
+                    .textFieldStyle(.plain)
+                    .focused($composerFocused)
+
+                if respondingTo != nil {
+                    Button {
+                        isStopping = true
+                        responseTask?.cancel()
+                    } label: {
+                        Label(isStopping ? "Stopping…" : "Stop", systemImage: "stop.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(isStopping ? Color.secondary : .white)
+                            .padding(.horizontal, 10)
+                            .frame(height: 36)
+                            .background(isStopping ? .primary.opacity(0.07) : accent,
+                                        in: RoundedRectangle(cornerRadius: 10))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isStopping)
+                    .help("Stop generating the current answer")
+                } else {
+                    Button(action: send) {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(canSend ? .white : .secondary)
+                            .frame(width: 36, height: 36)
+                            .background(canSend ? accent : .primary.opacity(0.07),
+                                        in: RoundedRectangle(cornerRadius: 10))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canSend)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .help("Send (⌘ Return)")
+                    .accessibilityLabel("Send question")
+                }
+            }
+            .padding(9)
+            .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 15))
+            .overlay { RoundedRectangle(cornerRadius: 15).strokeBorder(.primary.opacity(0.13)) }
+        }
+        .frame(maxWidth: 770)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 14)
+        .frame(maxWidth: .infinity)
+        .background(.regularMaterial)
+    }
+
+    private func loadModel() async {
+        engine.checkModel()
+        loadingModel = false
+    }
+
+    private func newChat() {
+        let chat = ChatSession()
+        sessions.append(chat)
+        selection = chat.id
+        query = ""
+        composerFocused = true
+    }
+
+    private func deleteChat(_ id: UUID) {
+        sessions.removeAll { $0.id == id }
+        if sessions.isEmpty {
+            newChat()
+        } else if selection == id {
+            selection = sessions.last?.id
+        }
+    }
+
+    private func updateChat(_ id: UUID, _ update: (inout ChatSession) -> Void) {
+        guard let index = sessions.firstIndex(where: { $0.id == id }) else { return }
+        update(&sessions[index])
+    }
+
+    private func send() {
+        guard canSend, let session else { return }
+        let question = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        query = ""
+        respondingTo = session.id
+        updateChat(session.id) {
+            if $0.messages.isEmpty { $0.title = String(question.prefix(48)) }
+            $0.messages.append(ChatMessage(content: question, isUser: true))
+        }
+
+        responseTask = Task {
+            let answer = await engine.ask(question, fileName: session.attachment?.name,
+                                          fileText: session.attachment?.text)
+            updateChat(session.id) { $0.messages.append(ChatMessage(content: answer, isUser: false)) }
+            respondingTo = nil
+            responseTask = nil
+            isStopping = false
+            engine.outputText = ""
+        }
+    }
+
+    private func importFile(_ result: Result<URL, Error>) {
+        guard let id = importingFor else { return }
+        importingFor = nil
+        guard let url = try? result.get() else { return }
+        updateChat(id) {
+            $0.isUploading = true
+            $0.uploadError = nil
+        }
+
+        Task {
+            let result = await Task.detached(priority: .userInitiated) {
+                Result { try readAttachment(url) }
+            }.value
+            updateChat(id) {
+                $0.isUploading = false
+                switch result {
+                case .success(let attachment): $0.attachment = attachment
+                case .failure(let error): $0.uploadError = error.localizedDescription
+                }
+            }
+        }
+    }
+}
+
+private enum AttachmentError: LocalizedError {
+    case noText
+
+    var errorDescription: String? {
+        "No readable text was found. Try a text file, a PDF with selectable text, or a clear image."
+    }
+}
+
+private nonisolated func readAttachment(_ url: URL) throws -> Attachment {
+    let hasAccess = url.startAccessingSecurityScopedResource()
+    defer { if hasAccess { url.stopAccessingSecurityScopedResource() } }
+
+    let type = (try? url.resourceValues(forKeys: [.contentTypeKey]).contentType)
+        ?? UTType(filenameExtension: url.pathExtension)
+    let text: String
+    if type?.conforms(to: .image) == true {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        try VNImageRequestHandler(url: url).perform([request])
+        text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+    } else if type?.conforms(to: .pdf) == true {
+        text = PDFDocument(url: url)?.string ?? ""
+    } else {
+        text = try String(contentsOf: url, encoding: .utf8)
+    }
+
+    guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw AttachmentError.noText }
+    return Attachment(name: url.lastPathComponent, text: text)
 }

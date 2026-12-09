@@ -7,17 +7,14 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		D86D31C02F3E7C190074BF2A /* maths_and_physics in Resources */ = {isa = PBXBuildFile; fileRef = D86D31BF2F3E7C190074BF2A /* maths_and_physics */; };
-		D8C51E562F3BD790009A5D1A /* MLXEmbedders in Frameworks */ = {isa = PBXBuildFile; productRef = D8C51E552F3BD790009A5D1A /* MLXEmbedders */; };
+		D86D31C02F3E7C190074BF2A /* TutorModel in Resources */ = {isa = PBXBuildFile; fileRef = D86D31BF2F3E7C190074BF2A /* TutorModel */; };
 		D8C51E582F3BD790009A5D1A /* MLXLLM in Frameworks */ = {isa = PBXBuildFile; productRef = D8C51E572F3BD790009A5D1A /* MLXLLM */; };
 		D8C51E5A2F3BD790009A5D1A /* MLXLMCommon in Frameworks */ = {isa = PBXBuildFile; productRef = D8C51E592F3BD790009A5D1A /* MLXLMCommon */; };
-		D8C51E5C2F3BD790009A5D1A /* MLXMNIST in Frameworks */ = {isa = PBXBuildFile; productRef = D8C51E5B2F3BD790009A5D1A /* MLXMNIST */; };
-		D8C51E5E2F3BD790009A5D1A /* MLXVLM in Frameworks */ = {isa = PBXBuildFile; productRef = D8C51E5D2F3BD790009A5D1A /* MLXVLM */; };
 		D8C51E612F3BD7AE009A5D1A /* SwiftUIMath in Frameworks */ = {isa = PBXBuildFile; productRef = D8C51E602F3BD7AE009A5D1A /* SwiftUIMath */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
-		D86D31BF2F3E7C190074BF2A /* maths_and_physics */ = {isa = PBXFileReference; lastKnownFileType = folder; path = maths_and_physics; sourceTree = "<group>"; };
+		D86D31BF2F3E7C190074BF2A /* TutorModel */ = {isa = PBXFileReference; lastKnownFileType = folder; path = TutorModel; sourceTree = "<group>"; };
 		D89194BC2F3BC7CA0035642B /* Tink AI.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Tink AI.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -34,12 +31,9 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				D8C51E5E2F3BD790009A5D1A /* MLXVLM in Frameworks */,
-				D8C51E5C2F3BD790009A5D1A /* MLXMNIST in Frameworks */,
 				D8C51E582F3BD790009A5D1A /* MLXLLM in Frameworks */,
 				D8C51E5A2F3BD790009A5D1A /* MLXLMCommon in Frameworks */,
 				D8C51E612F3BD7AE009A5D1A /* SwiftUIMath in Frameworks */,
-				D8C51E562F3BD790009A5D1A /* MLXEmbedders in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -49,7 +43,7 @@
 		D89194B32F3BC7CA0035642B = {
 			isa = PBXGroup;
 			children = (
-				D86D31BF2F3E7C190074BF2A /* maths_and_physics */,
+				D86D31BF2F3E7C190074BF2A /* TutorModel */,
 				D89194BE2F3BC7CA0035642B /* Tink AI */,
 				D89194BD2F3BC7CA0035642B /* Products */,
 			);
@@ -83,11 +77,8 @@
 			);
 			name = "Tink AI";
 			packageProductDependencies = (
-				D8C51E552F3BD790009A5D1A /* MLXEmbedders */,
 				D8C51E572F3BD790009A5D1A /* MLXLLM */,
 				D8C51E592F3BD790009A5D1A /* MLXLMCommon */,
-				D8C51E5B2F3BD790009A5D1A /* MLXMNIST */,
-				D8C51E5D2F3BD790009A5D1A /* MLXVLM */,
 				D8C51E602F3BD7AE009A5D1A /* SwiftUIMath */,
 			);
 			productName = "Tink AI";
@@ -137,7 +128,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				D86D31C02F3E7C190074BF2A /* maths_and_physics in Resources */,
+				D86D31C02F3E7C190074BF2A /* TutorModel in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -395,11 +386,6 @@
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
-		D8C51E552F3BD790009A5D1A /* MLXEmbedders */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = D8C51E542F3BD790009A5D1A /* XCRemoteSwiftPackageReference "mlx-swift-examples" */;
-			productName = MLXEmbedders;
-		};
 		D8C51E572F3BD790009A5D1A /* MLXLLM */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = D8C51E542F3BD790009A5D1A /* XCRemoteSwiftPackageReference "mlx-swift-examples" */;
@@ -409,16 +395,6 @@
 			isa = XCSwiftPackageProductDependency;
 			package = D8C51E542F3BD790009A5D1A /* XCRemoteSwiftPackageReference "mlx-swift-examples" */;
 			productName = MLXLMCommon;
-		};
-		D8C51E5B2F3BD790009A5D1A /* MLXMNIST */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = D8C51E542F3BD790009A5D1A /* XCRemoteSwiftPackageReference "mlx-swift-examples" */;
-			productName = MLXMNIST;
-		};
-		D8C51E5D2F3BD790009A5D1A /* MLXVLM */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = D8C51E542F3BD790009A5D1A /* XCRemoteSwiftPackageReference "mlx-swift-examples" */;
-			productName = MLXVLM;
 		};
 		D8C51E602F3BD7AE009A5D1A /* SwiftUIMath */ = {
 			isa = XCSwiftPackageProductDependency;
