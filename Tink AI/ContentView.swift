@@ -13,6 +13,7 @@ private struct ChatMessage: Identifiable {
 private struct ChatSession: Identifiable {
     let id = UUID()
     var title = "New chat"
+    var context = ChatContext()
     var messages: [ChatMessage] = []
     var attachment: Attachment?
     var isUploading = false
@@ -29,6 +30,7 @@ private let accent = Color(red: 0.24, green: 0.37, blue: 0.88)
 private let mint = Color(red: 0.67, green: 0.94, blue: 0.82)
 
 struct ContentView: View {
+    @AppStorage("solverOnly") private var solverOnly = false
     @State private var engine = LLMEngine()
     @State private var query = ""
     @State private var sessions = [ChatSession()]
@@ -46,7 +48,7 @@ struct ContentView: View {
     }
 
     private var canSend: Bool {
-        engine.isModelAvailable && respondingTo == nil && session?.isUploading == false
+        !loadingModel && respondingTo == nil && session?.isUploading == false
             && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -146,8 +148,14 @@ struct ContentView: View {
                 ProgressView().controlSize(.small)
                 Text(engine.statusMessage).foregroundStyle(.secondary)
             } else if engine.isModelAvailable {
-                Label("On-device model", systemImage: "checkmark.circle")
-                    .foregroundStyle(.secondary)
+                Toggle("Solver only", isOn: $solverOnly)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .disabled(respondingTo != nil)
+                    .help("Skip Gemma and use only built-in calculations. Attachments require Gemma.")
+                    .onChange(of: solverOnly) { _, enabled in
+                        if enabled { engine.releaseModel() }
+                    }
             } else {
                 Button("Retry model load") {
                     loadingModel = true
@@ -405,10 +413,19 @@ struct ContentView: View {
             $0.messages.append(ChatMessage(content: question, isUser: true))
         }
 
+        var context = session.context
+        let resolved = session.attachment == nil ? context.resolve(question) : question
+        let reference = session.messages.isEmpty ? "" : context.reference
         responseTask = Task {
-            let answer = await engine.ask(question, fileName: session.attachment?.name,
-                                          fileText: session.attachment?.text)
-            updateChat(session.id) { $0.messages.append(ChatMessage(content: answer, isUser: false)) }
+            let answer = await engine.ask(question, resolved: resolved, reference: reference, fileName: session.attachment?.name,
+                                          fileText: session.attachment?.text, solverOnly: solverOnly)
+            updateChat(session.id) {
+                $0.messages.append(ChatMessage(content: answer, isUser: false))
+                if !Task.isCancelled {
+                    context.record(question: question, answer: answer)
+                    $0.context = context
+                }
+            }
             respondingTo = nil
             responseTask = nil
             isStopping = false

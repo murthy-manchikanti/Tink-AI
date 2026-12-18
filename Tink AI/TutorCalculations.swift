@@ -3,8 +3,10 @@ import Foundation
 /// Exact calculations for the supported textbook prompt formats.
 enum TutorCalculations {
     static func answer(_ question: String) -> String? {
+        guard question.utf8.prefix(601).count <= 600 else { return nil }
         let text = question.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
+        if let solution = SchoolMath.answer(text) { return solution }
         if let transform = trigonometricLaplace(text) {
             return transform
         }
