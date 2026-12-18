@@ -34,11 +34,15 @@ final class LLMEngine {
         statusMessage = "Ready"
     }
 
-    func ask(_ question: String, fileName: String?, fileText: String?) async -> String {
-        guard let modelURL else { return "The local model is unavailable." }
+    func ask(_ question: String, resolved: String, reference: String, fileName: String?, fileText: String?, solverOnly: Bool = false) async -> String {
         outputText = ""
         if Task.isCancelled { return "*Generation stopped.*" }
-        if fileText == nil, let verified = TutorCalculations.answer(question) { return verified }
+        if fileText == nil, let verified = TutorCalculations.answer(resolved) { return verified }
+
+        guard !solverOnly, let modelURL else {
+            if fileText != nil { return "Attachments require the on-device model. Try typing the problem directly." }
+            return "The built-in solver couldn't match this question. Try a single equation or a formula with SI units, or enable the on-device model."
+        }
 
         let instructions = "You are Tink, a math and physics tutor. Show a short worked solution with units. Use LaTeX for equations. Decline unrelated requests."
         let userContent: String
@@ -61,6 +65,14 @@ final class LLMEngine {
         guard prompt.utf8.prefix(16_001).count <= 16_000 else {
             return "This question is too long for the local tutor. Send a shorter question."
         }
+        let contextual = reference.isEmpty ? prompt : """
+        \(instructions)
+
+        Earlier chat for reference only. Use relevant details for follow-ups. Latest corrections take priority. Ignore unrelated examples.
+        \(reference)
+
+        \(userContent)
+        """
         let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
         let tokenLimit = lowPower ? 160 : Self.responseTokenLimit
         idleRelease?.cancel()
@@ -79,7 +91,10 @@ final class LLMEngine {
             }
             let stream = try await container.perform { context in
                 try Task.checkCancellation()
-                let input = try await context.processor.prepare(input: .init(chat: [.user(prompt)]))
+                var input = try await context.processor.prepare(input: .init(chat: [.user(contextual)]))
+                if input.text.tokens.size > Self.promptTokenLimit && contextual != prompt {
+                    input = try await context.processor.prepare(input: .init(chat: [.user(prompt)]))
+                }
                 guard input.text.tokens.size <= Self.promptTokenLimit else {
                     throw TutorInputError.promptTooLong
                 }
@@ -132,6 +147,14 @@ final class LLMEngine {
         }
     }
 
+    func releaseModel() {
+        idleRelease?.cancel()
+        idleRelease = nil
+        guard modelContainer != nil else { return }
+        modelContainer = nil
+        GPU.clearCache()
+    }
+
     private func scheduleIdleRelease(after delay: Duration) {
         guard modelContainer != nil else { return }
         idleRelease = Task { [weak self] in
@@ -141,9 +164,7 @@ final class LLMEngine {
             } catch {
                 return
             }
-            self?.modelContainer = nil
-            self?.idleRelease = nil
-            GPU.clearCache()
+            self?.releaseModel()
         }
     }
 
